@@ -1,0 +1,15 @@
+# Canal criado no editor (2026-11-28). Herda tudo de documentario.yaml e guarda a voz do canal.
+# Para mudar estilo, diretrizes ou texto fixo da descrição, edite aqui (veja perfis/base-documentario.yaml).
+base: documentario.yaml
+nome: maicon nada
+voz:
+  provedor: openspeaker
+  voice_id: elevenlabs_JBFqnCBsd6RMkjVDRZzb
+  paga_escolhida: true
+  nome_da_voz: George - Warm, Captivating Storyteller
+  idioma_da_voz: en
+imagens:
+  provedor: assinatura
+  reserva_api: false          # sem o ChatGPT o vídeo para e o Radar avisa, em vez de pagar as imagens no OpenRouter
+                              # (pedido do usuário em 2026-11-28: o login caiu em 27/11 e as imagens pagas dobraram o custo)
+  provedor_reserva: openrouter

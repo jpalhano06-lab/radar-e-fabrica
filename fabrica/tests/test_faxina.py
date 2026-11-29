@@ -42,12 +42,23 @@ def disco_cheio(monkeypatch):
 CFG = {"livre_gb": 1, "dias": 7}
 
 
-def test_limpa_o_cache_e_guarda_o_que_custou_dinheiro(tmp_path, disco_cheio):
+def test_so_fica_o_video_e_os_arquivos_pequenos(tmp_path, disco_cheio):
     p = _projeto(tmp_path, "velho")
-    assert faxina.faxinar(lambda _m: None, tmp_path, CFG) == 3000
-    assert not (p / "render" / "clipes").exists() and not (p / "render" / "video.mp4").exists()
-    for fica in ("final.mp4", "imagens/0001.jpg", "midia/0002.mp4", "cenas.json"):
+    (p / "render" / "linha.json").write_text("{}", encoding="utf-8")
+    (p / "narracao.wav").write_bytes(b"w" * 10)
+    (p / "thumbnail.jpg").write_bytes(b"j")
+    assert faxina.faxinar(lambda _m: None, tmp_path, CFG) == 3018
+    for sai in ("render/clipes", "render/video.mp4", "imagens", "midia", "narracao.wav"):
+        assert not (p / sai).exists(), sai
+    for fica in ("final.mp4", "cenas.json", "thumbnail.jpg", "render/linha.json"):
         assert (p / fica).exists(), fica
+
+
+def test_sem_folga_posta_limpa_sempre(tmp_path, monkeypatch):
+    p = _projeto(tmp_path, "velho", dias_atras=3)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: Disco(100, 0, 500 * 2**30))
+    assert faxina.faxinar(lambda _m: None, tmp_path, {}) == 3008
+    assert not (p / "imagens").exists() and (p / "final.mp4").exists()
 
 
 def test_disco_com_folga_nao_mexe_em_nada(tmp_path, monkeypatch):
@@ -79,7 +90,7 @@ def test_lixeira_fica_de_fora(tmp_path, disco_cheio):
 def test_comeca_pelo_mais_antigo_e_para_na_folga(tmp_path, monkeypatch):
     velho, medio = _projeto(tmp_path, "a-velho", 60), _projeto(tmp_path, "b-medio", 30)
     monkeypatch.setattr(shutil, "disk_usage", lambda _p: Disco(100, 0, 2**30 - 2000))
-    assert faxina.faxinar(lambda _m: None, tmp_path, CFG) == 3000
+    assert faxina.faxinar(lambda _m: None, tmp_path, CFG) == 3008
     assert not (velho / "render" / "video.mp4").exists()
     assert (medio / "render" / "video.mp4").exists()
 
@@ -87,7 +98,7 @@ def test_comeca_pelo_mais_antigo_e_para_na_folga(tmp_path, monkeypatch):
 def test_simular_nao_apaga(tmp_path, disco_cheio):
     p = _projeto(tmp_path, "velho")
     ditas = []
-    assert faxina.faxinar(ditas.append, tmp_path, CFG, simular=True) == 3000
+    assert faxina.faxinar(ditas.append, tmp_path, CFG, simular=True) == 3008
     assert (p / "render" / "video.mp4").exists() and "liberaria" in ditas[0]
 
 

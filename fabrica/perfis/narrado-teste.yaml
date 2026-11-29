@@ -1,0 +1,12 @@
+# Vídeo do Canal de teste do Radar em português, narrado de graça pela voz do Windows (Maria): o mesmo do
+# narrado-teste-en.yaml (pedido do usuário em 2026-11-27).
+base: sem-narracao.yaml
+
+nome: Teste narrado
+
+voz:
+  provedor: computador
+  idioma_da_voz: pt
+  voz_windows: Microsoft Maria Desktop
+
+narracao_no_video: true

@@ -14,9 +14,10 @@ voz:
   idioma_da_voz: nl
 
 imagens:
-  # reserva_api: false saiu em 2026-11-08 a pedido do usuário ("sempre que acabar o crédito de um vai pro outro"):
-  # sem o ChatGPT, as imagens saem pelo OpenRouter, e sem crédito no OpenRouter, pelo ChatGPT
+  # reserva_api: false saiu em 2026-11-08 ("sempre que acabar o crédito de um vai pro outro") e voltou em 2026-11-28
   provedor: assinatura
+  reserva_api: false          # sem o ChatGPT o vídeo para e o Radar avisa, em vez de pagar as imagens no OpenRouter
+                              # (pedido do usuário em 2026-11-28: o login caiu em 27/11 e as imagens pagas dobraram o custo)
   provedor_reserva: openrouter
 
 # País do público: as imagens pedem texto, preço e loja de lá, e o Jev reprova os de outro país (2026-11-09)

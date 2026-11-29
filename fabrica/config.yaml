@@ -498,9 +498,17 @@ animation_ai:
     fps: 60              # quadros por segundo da gravação. O vídeo final só fica em 60 se render.fps também for 60
     formatos: [horizontal, vertical]   # o mesmo desenho sai deitado e em pé (a versão em pé usa o clipe em pé)
 
-# Shorts cortados do vídeo pronto (fabrica/shorts.py), depois de cada render, grátis.
-shorts:
+# Faxina de disco (fabrica/faxina.py), depois de cada entrega: o vídeo pronto há mais de `dias` fica só com o
+# final.mp4 e os arquivos pequenos (kit, thumbnail, legendas). Render, imagens, animações, mídia, trilha e narração
+# saem para sempre. Pedido do usuário em 2026-11-26.
+faxina:
   ativo: true
+  dias: 2
+
+# Shorts cortados do vídeo pronto (fabrica/shorts.py), depois de cada render, grátis.
+# Desligado em 2026-11-26 a pedido do usuário: a fábrica não usa mais shorts.
+shorts:
+  ativo: false
   quantidade: 3
   duracao_minima: 20
   duracao_maxima: 58     # o Shorts aceita até 60 s

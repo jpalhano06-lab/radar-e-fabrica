@@ -1,14 +1,19 @@
-"""Faxina de disco: tira das produções antigas o que o render refaz de graça.
+"""Faxina de disco: das produções prontas há mais de faxina.dias, só fica o vídeo.
 
-Um vídeo de 30 minutos deixa uns 2,5 GB em render/ (clipes, a emenda sem legenda, voz, música e trilha já mixadas) que
-só servem para refazer o render mais depressa. Com o disco em 95% (2026-11-05) e uma queda de render por "No space left
-on device" no Robô do Dotti, esse é o primeiro lugar de onde tirar.
+Pedido do usuário em 2026-11-26: "a gente mantém só o vídeo MP4 e descarta o resto, render e tudo". Com 11 vídeos por
+dia e uns 5 GB cada na primeira semana (render, imagens, animações, mídia, trilha, narração), a faxina antiga, que só
+tirava as sobras do render depois de 7 dias, nunca alcançava: o disco de 931 GB chegou a 4,6 GB livres.
 
-Roda depois de cada entrega, e só quando o disco está abaixo de faxina.livre_gb. Vai do projeto mais antigo para o mais
-novo e para assim que alcança a folga. Só toca em projeto com final.mp4, entregue há mais de faxina.dias, e parado.
+Depois de faxina.dias (2) do final.mp4, o projeto fica com:
+- final.mp4 e final_vertical.mp4;
+- os arquivos pequenos da raiz (.json, .txt, .srt, .md, .jpg...), que somam uns 2 MB por vídeo e mantêm o projeto na
+  lista, o kit de publicação, a thumbnail e as legendas para subir o vídeo;
+- render/linha.json (a abertura, que o Radar usa para medir o tempo).
+Todo o resto sai para sempre: render/, imagens/, midia/, animacoes/, trilha/, narracao/, narracao.wav... Corrigir uma
+cena depois disso não dá mais: o vídeo teria de ser feito de novo.
 
-Nunca toca no que custou dinheiro ou tempo de modelo: final.mp4, imagens/, midia/, narracao/, animacoes/, trilha/,
-thumbs e os .json. Um render depois da faxina funciona, só leva o tempo de refazer os clipes.
+Roda depois de cada entrega, sempre (faxina.livre_gb, se posto, faz ela só entrar com o disco abaixo dessa folga). Só
+toca em projeto com final.mp4, parado há uma hora e fora da lixeira (_*).
 """
 import json
 import shutil
@@ -16,10 +21,11 @@ import sys
 import time
 from pathlib import Path
 
-DIAS = 7          # produção mais nova que isso continua pronta para corrigir uma cena depressa
-LIVRE_GB = 60     # abaixo disso de folga a faxina entra; acima, ela nem olha os projetos
-PASTAS = ("clipes", "fotos", "textos", "pedacos")
-ARQUIVOS = ("video.mp4", "voz.wav", "musica.wav", "musica.wav.assinatura", "trilha.wav", "clipes.txt")
+DIAS = 2          # produção mais nova que isso continua inteira, para corrigir uma cena depressa
+LIVRE_GB = None   # None: limpa sempre. Um número: só limpa com o disco abaixo dessa folga
+FICAM = {"final.mp4", "final_vertical.mp4"}
+PEQUENO = 20 * 2**20  # arquivo da raiz abaixo disso fica (json, legendas, thumbnail); acima, sai
+FICAM_NO_RENDER = {"linha.json"}
 PARADO_HA = 3600  # segundos sem gravar nada no projeto para ele contar como parado
 
 
@@ -36,14 +42,26 @@ def _tamanho(caminho: Path) -> int:
 
 
 def _sobras(projeto: Path) -> list:
-    render = projeto / "render"
-    return [c for c in [*(render / p for p in PASTAS), *(render / a for a in ARQUIVOS)] if c.exists()]
+    """Tudo do projeto que sai: as pastas (menos render/linha.json) e os arquivos grandes da raiz, menos o vídeo."""
+    sobras = []
+    for item in projeto.iterdir():
+        if item.is_dir():
+            if item.name == "render":
+                sobras += [r for r in item.iterdir() if r.name not in FICAM_NO_RENDER]
+            else:
+                sobras.append(item)
+        elif item.name not in FICAM and (item.suffix.lower() in (".mp4", ".wav", ".mov", ".mp3")
+                                         or item.stat().st_size > PEQUENO):
+            sobras.append(item)
+    return sobras
 
 
 def _pode_limpar(projeto: Path, agora: float, dias: float) -> bool:
     final = projeto / "final.mp4"
     if not final.is_file() or agora - final.stat().st_mtime < dias * 86400:
         return False
+    if (projeto / "render_andamento.json").exists():
+        return False  # render rodando ou para retomar: ele precisa das cenas
     for nome in ("cenas.json", "criacao.json", "chamadas.jsonl"):
         arquivo = projeto / nome
         if arquivo.exists() and agora - arquivo.stat().st_mtime < PARADO_HA:
@@ -83,7 +101,8 @@ def faxinar(log=print, raiz: Path | None = None, cfg: dict | None = None, simula
     if cfg.get("ativo", True) is False:
         return 0
     raiz = Path(raiz or PROJETOS)
-    alvo = float(cfg.get("livre_gb", LIVRE_GB)) * 2**30
+    folga = cfg.get("livre_gb", LIVRE_GB)
+    alvo = float("inf") if folga is None else float(folga) * 2**30
     livre = shutil.disk_usage(raiz).free
     if livre >= alvo:
         return 0
@@ -96,7 +115,7 @@ def faxinar(log=print, raiz: Path | None = None, cfg: dict | None = None, simula
     if limpos:
         verbo = "liberaria" if simular else "liberou"
         log(f"  faxina: {verbo} {liberado / 2**30:.1f} GB em {limpos} produção(ões) antiga(s); "
-            f"o render refaz isso de graça se preciso")
+            f"nelas fica só o vídeo")
     return liberado
 
 
