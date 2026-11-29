@@ -127,7 +127,9 @@ def test_sem_espaco_faz_faxina_antes_da_segunda_tentativa(monkeypatch, tmp_path)
     chamadas, faxinas = _render_falso(monkeypatch, tmp_path, ["[Errno 28] No space left on device"])
     api.disparar_render("p", api.RenderPayload(), _Ja())
     assert len(chamadas) == 2
-    assert faxinas and faxinas[0]["livre_gb"] >= api.FAXINA_FOLGA_RENDER_GB
+    # sem folga posta (o padrão desde 2026-11-26) a faxina limpa tudo o que pode; com uma folga, ela sobe à do render
+    assert faxinas and faxinas[0]["ativo"] is True
+    assert faxinas[0].get("livre_gb") is None or faxinas[0]["livre_gb"] >= api.FAXINA_FOLGA_RENDER_GB
 
 
 def test_duas_falhas_param_a_criacao_e_avisam(monkeypatch, tmp_path):

@@ -1893,14 +1893,15 @@ def listar_vozes_openspeaker(idioma: str = "pt", busca: str = "", genero: str = 
                 config_geral(), provedor="openspeaker")[0] * 1000, 4)}
     if not openspeaker.tem_chave():
         return {**base, "vozes": [], "erro": "Falta a chave do OpenSpeaker. Cole em OPENSPEAKER_API no .env."}
-    nome_do_idioma = next((i["nome"] for i in openspeaker.IDIOMAS if i["id"] == idioma_id), "")
     chave_cache = ("openspeaker", provedor, idioma_id, busca.lower(), genero, pagina)
     com_aviso = lambda lista: [v | openspeaker.lentidao(v.get("voice_id")) for v in lista]
     guardado = _CACHE_VOZES.get(chave_cache)
     if guardado and time.time() - guardado[0] < _CACHE_VOZES_SEGUNDOS:
         return {**base, "vozes": com_aviso(guardado[1][0]), "tem_mais": guardado[1][1]}
     try:
-        vozes = openspeaker.vozes(busca=busca or None, idioma=nome_do_idioma or None, genero=genero or None,
+        # o ai33 filtra pelo código ("nl"); o nome nativo ("Nederlands", "Português") volta zero vozes, e só o
+        # inglês passava porque "English" é nome nativo e inglês ao mesmo tempo (achado em 2026-11-28)
+        vozes = openspeaker.vozes(busca=busca or None, idioma=idioma_id, genero=genero or None,
                                   quantidade=60, pagina=pagina, provedor=provedor)
     except SystemExit as e:
         return {**base, "vozes": [], "erro": str(e)}
@@ -3181,7 +3182,8 @@ def _render_de_novo(nome: str, task_id: str, erro: str) -> None:
     print(f"[render] {nome} falhou: {erro[:300]}. Tentando mais uma vez")
     if SEM_ESPACO.search(erro):
         cfg = {**faxina._config(), "ativo": True}
-        cfg["livre_gb"] = max(float(cfg.get("livre_gb", faxina.LIVRE_GB)), FAXINA_FOLGA_RENDER_GB)
+        if cfg.get("livre_gb") is not None:  # sem folga posta a faxina já limpa tudo o que pode
+            cfg["livre_gb"] = max(float(cfg["livre_gb"]), FAXINA_FOLGA_RENDER_GB)
         try:
             liberado = faxina.faxinar(log=print, cfg=cfg)
             print(f"[render] {nome}: faltou espaço no disco; a faxina liberou {liberado / 2**30:.1f} GB, "

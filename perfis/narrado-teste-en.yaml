@@ -1,0 +1,13 @@
+# Vídeo do Canal de teste do Radar, narrado de graça (pedido do usuário em 2026-11-27): o mesmo sem-narracao.yaml
+# (banco grátis, sem IA), agora com a voz do próprio Windows em inglês ficando no vídeo. O Edge recusa (403) e as
+# vozes locais não estão instaladas; a do Windows é robótica, mas não custa nada.
+base: sem-narracao.yaml
+
+nome: Teste narrado (EN)
+
+voz:
+  provedor: computador
+  idioma_da_voz: en
+  voz_windows: Microsoft David Desktop
+
+narracao_no_video: true

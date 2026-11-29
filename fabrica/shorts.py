@@ -34,7 +34,8 @@ AMARELO = (255, 212, 0)
 
 
 def config(projeto) -> dict:
-    padrao = {"ativo": True, "quantidade": 3, "duracao_minima": 20, "duracao_maxima": 58, "palavras_por_legenda": 3}
+    # desligado em 2026-11-26: a fábrica não usa mais shorts (só `fabrica shorts NOME` faz na mão)
+    padrao = {"ativo": False, "quantidade": 3, "duracao_minima": 20, "duracao_maxima": 58, "palavras_por_legenda": 3}
     return {**padrao, **(projeto.config.get("shorts") or {}), **((projeto.perfil or {}).get("shorts") or {})}
 
 
@@ -313,7 +314,7 @@ def gravar(projeto, trecho, numero, log=print) -> dict:
     titulo_png = _titulo_png(trecho["titulo"], pasta / f"{nome}_titulo.png")
     legenda = _ass(projeto, t0, t0 + dur, atraso, pasta / f"{nome}.ass", int(config(projeto)["palavras_por_legenda"]))
     entradas = ["-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(video),
-                "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(audio), "-loop", "1", "-i", str(titulo_png)]
+                "-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", str(audio), "-loop", "1", "-t", f"{dur:.3f}", "-i", str(titulo_png)]
     partes, atual = [], "0:v"
     # a camada de animação que passa por este trecho entra por cima, como no vídeo deitado
     for k, m in enumerate(animacoes.validas(projeto) if animacoes.config(projeto).get("ativo", True) else []):

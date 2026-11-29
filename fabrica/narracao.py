@@ -325,7 +325,8 @@ def assinatura_da_voz(projeto, voz) -> dict:
 
     Ritmo e pausa ficam de fora de propósito: são aplicados depois, no áudio guardado, e mudar não custa nada."""
     if projeto.offline or voz.get("provedor") == "computador":
-        return {"provedor": "mac", "voz": voz.get("voz_offline", "Luciana")}
+        return {"provedor": "mac", "voz": voz.get("voz_offline", "Luciana"), "windows": voz.get("voz_windows", ""),
+                "lingua": voz.get("idioma_da_voz", "")}
     if voz_local.e_local(voz):
         # o app (VoiceStudio ou voicebox) entra na hora de gravar (narrar), quando se sabe qual está aberto
         codigo = voz_local.codigo_da_voz(voz)
@@ -920,14 +921,20 @@ def _alinhar_pelas_palavras(texto, palavras, duracao):
     return {"caracteres": list(texto), "inicio": ini, "fim": fim}
 
 
-def _voz_do_windows(txt, wav):
-    """A voz do próprio Windows (System.Speech), sem custo: a portuguesa (Maria) se estiver instalada, senão a padrão.
-    O comando say só existe no Mac, e o modo offline não rodava no Windows."""
+def _voz_do_windows(txt, wav, voz=None):
+    """A voz do próprio Windows (System.Speech), sem custo: a da língua da voz (voz.idioma_da_voz, "pt" sem ela) se
+    estiver instalada, senão a padrão; voz.voz_windows escolhe pelo nome ("Microsoft David Desktop"). O comando say só
+    existe no Mac, e o modo offline não rodava no Windows. A língua entrou em 2026-11-27: o vídeo de teste em inglês
+    narrado pelo Windows saía com a Maria, em português."""
+    voz = voz or {}
+    lingua = re.sub(r"[^a-z]", "", str(voz.get("idioma_da_voz") or "pt").lower())[:3] or "pt"
+    nome = re.sub(r"[^\w .-]", "", str(voz.get("voz_windows") or ""))
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$pt = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'pt*' } | Select-Object -First 1; "
-        "if ($pt) { $s.SelectVoice($pt.VoiceInfo.Name) }; "
+        f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Name -eq '{nome}' }} | Select-Object -First 1; "
+        f"if (-not $v) {{ $v = $s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Culture.Name -like '{lingua}*' }} | Select-Object -First 1 }}; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
         f"$s.SetOutputToWaveFile('{wav}'); "
         f"$s.Speak([IO.File]::ReadAllText('{txt}', [Text.Encoding]::UTF8)); $s.Dispose()")
     rodar(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
@@ -940,7 +947,7 @@ def _voz_do_mac(texto, voz, wav):
     if sys.platform == "win32" or not shutil.which("say"):
         bruto = wav.with_name(wav.stem + "_windows.wav")
         try:
-            _voz_do_windows(txt, bruto)
+            _voz_do_windows(txt, bruto, voz)
             rodar(["ffmpeg", "-y", "-loglevel", "error", "-i", bruto, "-ac", "1", "-ar", TAXA, "-c:a", "pcm_s16le", wav])
         except (RuntimeError, OSError):
             # sem voz no sistema (Windows sem o motor de voz, Linux): um tom baixo com a duração prevista do texto. É um

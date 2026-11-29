@@ -15,4 +15,6 @@ voz:
 
 imagens:
   provedor: assinatura
+  reserva_api: false          # sem o ChatGPT o vídeo para e o Radar avisa, em vez de pagar as imagens no OpenRouter
+                              # (pedido do usuário em 2026-11-28: o login caiu em 27/11 e as imagens pagas dobraram o custo)
   provedor_reserva: openrouter
