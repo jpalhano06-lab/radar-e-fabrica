@@ -116,6 +116,8 @@ def _api_falsa(monkeypatch, tmp_path, srt="1\n00:00:00,000 --> 00:00:01,000\noi 
     monkeypatch.setattr(openspeaker, "_pedir", pedir)
     monkeypatch.setattr(openspeaker.httpx, "get", baixar)
     monkeypatch.setattr(openspeaker, "_arquivo_velocidade", lambda: tmp_path / "openspeaker_vozes.json")
+    # uma chave falsa: sem ela os testes dependiam do .env da máquina (num clone novo, "Falta a chave")
+    monkeypatch.setenv("OPENSPEAKER_API", "chave-de-teste")
     return pedidos
 
 
