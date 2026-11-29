@@ -33,7 +33,8 @@ const NO_SITE = new URLSearchParams(location.search).has("site");
 const NO_STUDIO = new URLSearchParams(location.search).has("studio");
 let postarAoAbrir = new URLSearchParams(location.search).get("postar") || "";
 // o postar sozinho (background.js, olharPostarSozinho): o Studio faz as etapas e agenda sem ninguém apertar nada
-const AUTO_AO_ABRIR = new URLSearchParams(location.search).has("auto");
+// "1" = postar sozinho; "ajudar" (2026-11-25) = abre e preenche, mas quem aperta Agendar é a pessoa
+const AUTO_AO_ABRIR = ((v) => (v === "ajudar" ? "ajudar" : !!v))(new URLSearchParams(location.search).get("auto"));
 
 const hora = (t) => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
@@ -45,23 +46,28 @@ async function guardarConfig(canal, mudanca) {
 }
 
 async function carregarImagens() {
-  const faltam = [...dia.thumbs, ...vista.thumbs].map((t) => t.id).filter((id) => !(id in imagens));
+  const faltam = [...dia.thumbs, ...vista.thumbs, ...((ontem && ontem.thumbs) || [])].map((t) => t.id).filter((id) => !(id in imagens));
   if (!faltam.length) return;
   const g = await chrome.storage.local.get(faltam.map((id) => DIA_THUMB + id));
   for (const id of faltam) imagens[id] = g[DIA_THUMB + id] || "";
 }
 
+// os vídeos do Canal de teste (v.teste, 2026-11-25) moram no Meu dia só para o postar sozinho: a tela não mostra
+// nem conta (pedido do usuário: "da onde surgiu esse canal"). Eles aparecem na aba Canais de teste (canais-teste.js)
+const semTeste = (d) => ({ ...d, videos: (d.videos || []).filter((v) => !v.teste) });
+
 async function recarregar() {
   // o padrão de postagem de cada canal entra nos vídeos sem agendamento antes de desenhar
   await diaAplicarPadroes().catch(() => 0);
-  dia = await lerDia();
+  dia = semTeste(await lerDia());
   if (diaVisto && diaVisto <= hojeLocal()) diaVisto = "";  // virou o dia: o dia visto passou a ser hoje
-  vista = diaVisto ? await lerDiaDe(diaVisto) : dia;
+  vista = diaVisto ? semTeste(await lerDiaDe(diaVisto)) : dia;
+  ontem = await lerOntem().catch(() => null);
   const g = await chrome.storage.local.get([DIA_CONFIG, "diaCanais", DIA_AMANHA]);
   config = g[DIA_CONFIG] || {};
-  amanha = g[DIA_AMANHA] || [];
+  amanha = (g[DIA_AMANHA] || []).filter((v) => !v.teste);
   if (!canais.length) canais = g.diaCanais || [];
-  for (const id of Object.keys(imagens)) if (![...dia.thumbs, ...vista.thumbs].some((t) => t.id === id)) delete imagens[id];
+  for (const id of Object.keys(imagens)) if (![...dia.thumbs, ...vista.thumbs, ...((ontem && ontem.thumbs) || [])].some((t) => t.id === id)) delete imagens[id];
   await carregarImagens();
   desenhar();
 }
@@ -126,7 +132,9 @@ document.addEventListener("paste", (e) => {
 function mostrarErro(texto) {
   const el = $("erro");
   el.textContent = texto; el.hidden = !texto;
-  if (texto) setTimeout(() => { if (el.textContent === texto) { el.hidden = true; } }, 9000);
+  // o erro fica no topo: com o painel rolado até o vídeo, a pessoa não via (2026-11-25)
+  if (texto) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (texto) setTimeout(() => { if (el.textContent === texto) { el.hidden = true; } }, 15000);
 }
 
 const baixar = (thumb, titulo) => h("a", { class: "botao", href: imagens[thumb.id] || "#",
@@ -232,22 +240,43 @@ async function postar(v, botao, canal, { auto = false } = {}) {
   const falhouAuto = (motivo) => { if (auto) pedirAoFundo({ tipo: "auto-fim", id: v && v.id, ok: false, motivo }); };
   if (!v) return abrirUpload(canal && canal.id, canal && canal.titulo);
   if (v.agendar && !agendamentoValido(v)) {
-    falhouAuto("o horário do agendamento já passou");
-    return mostrarErro(`O agendamento de "${v.titulo}" já passou: escolha outra data e hora, ou tire o agendamento.`);
+    if (auto) {
+      falhouAuto("o horário do agendamento já passou");
+      return mostrarErro(`O agendamento de "${v.titulo}" já passou: escolha outra data e hora, ou tire o agendamento.`);
+    }
+    // 2026-11-25 (pedido do usuário): o Postar com o agendamento vencido parava e o aviso sumia no topo do painel.
+    // Agora pergunta; no sim, tira o agendamento e publica na hora
+    if (!confirm(`O agendamento de "${v.titulo || "este vídeo"}" (${quandoCurto(v.agendar)}) já passou. Publicar agora?`)) return;
+    await mudarVista((d) => { const x = d.videos.find((y) => y.id === v.id); if (x) { x.agendar = ""; x.auto = false; x.semPadrao = true; } });
+    v = { ...v, agendar: "", auto: false, semPadrao: true };
   }
   if (!noStudioDoCanal(v.canal)) {
-    if (v.canal && v.canalNome) return abrirNoCanal(v.canal, v.canalNome, v.id);
+    if (v.canal && v.canalNome) {
+      // 2026-11-25: no Studio de outro canal o Postar do vídeo coreano não fazia nada e não dizia nada. Sem resposta do
+      // background (extensão recarregada com esta aba aberta), o pedido de troca de conta se perdia calado
+      if (botao) botao.textContent = "Abrindo o Studio do canal…";
+      const r = await abrirNoCanal(v.canal, v.canalNome, v.id);
+      if (botao) setTimeout(desenhar, 1500);
+      if (!r.ok) {
+        falhouAuto("a troca para o canal não começou");
+        return mostrarErro(`Não consegui abrir o Studio de ${v.canalNome}${r.erro ? ` (${r.erro})` : ""}. `
+          + "Recarregue esta aba (F5) e aperte Postar de novo, ou troque para a conta do canal e poste por lá.");
+      }
+      return;
+    }
     window.open("https://studio.youtube.com/", "_blank");
     await chrome.storage.local.set({ diaPostar: { id: v.id, quando: Date.now() } });
     return;
   }
-  if (postando) return;
+  // 2026-11-25: um download que travou (o vídeo de 1,4 GB no código antigo) deixava `postando` preso e todo Postar
+  // seguinte voltava aqui calado
+  if (postando) return mostrarErro("Ainda estou baixando outro vídeo para postar. Se travou, aperte F5 nesta aba e tente de novo.");
   postando = v.id;
   if (!botao) desenhar();             // começou sozinho: o botão do vídeo mostra "Baixando…"
   const texto = (t) => { if (botao) botao.textContent = t; };
   try {
     texto("Procurando na fábrica…");
-    const r = await api(`/api/ext/postar?titulo=${encodeURIComponent(v.titulo || "")}`);
+    const r = await api(`/api/ext/postar?titulo=${encodeURIComponent(v.titulo || "")}${v.projeto ? `&nome=${encodeURIComponent(v.projeto)}` : ""}`);
     if (r.erro) throw new Error(`O Radar não respondeu (${r.erro}).`);
     if (!r.dados.nome) throw new Error(`Não achei "${v.titulo}" na fábrica. Suba o vídeo pelo Criar do Studio.`);
     if (!r.dados.pronto) throw new Error("A fábrica ainda não terminou este vídeo.");
@@ -256,20 +285,35 @@ async function postar(v, botao, canal, { auto = false } = {}) {
       { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!resp.ok) throw new Error(`O Radar não entregou o vídeo (erro ${resp.status}).`);
     const total = Number(resp.headers.get("content-length")) || r.dados.tamanho || 0;
-    const leitor = resp.body.getReader(), pedacos = [];
-    let veio = 0;
-    for (;;) {
-      const { done, value } = await leitor.read();
-      if (done) break;
-      pedacos.push(value); veio += value.length;
-      texto(total ? `Baixando ${Math.round((veio / total) * 100)}%` : `Baixando ${Math.round(veio / 1048576)} MB`);
-    }
-    const video = new File(pedacos, `${nomeDeArquivo(r.dados.titulo || v.titulo)}.mp4`, { type: "video/mp4" });
+    // 2026-11-25: o vídeo de 1,4 GB chegou ao Studio como "Ficheiro ilegível". Antes os pedaços iam para a memória do
+    // JavaScript e depois eram copiados para o File (o dobro do vídeo em RAM); sem memória, o Chrome entrega um arquivo
+    // que não pode ser lido. O resp.blob() grava direto no armazenamento do Chrome, que usa o disco quando precisa.
+    // Sem a porcentagem: mostra o tamanho e o tempo
+    const gb = total ? `${(total / 1073741824).toFixed(1).replace(".", ",")} GB` : "";
+    const inicio = Date.now();
+    // 2026-11-27: enquanto baixa, a aba conta como subindo, para nenhuma troca de conta entrar antes do upload começar
+    // (o publicar.js segue avisando depois que o arquivo entra no Studio)
+    const avisarSubindo = () => pedirAoFundo({ tipo: "subindo", ate: Date.now() + 15000, titulo: v.titulo || "" });
+    avisarSubindo();
+    const relogio = setInterval(() => {
+      texto(`Baixando ${gb} · ${Math.round((Date.now() - inicio) / 1000)} s`);
+      if ((Date.now() - inicio) % 5000 < 1000) avisarSubindo();
+    }, 1000);
+    let bloco;
+    try { texto(`Baixando ${gb}…`); bloco = await resp.blob(); } finally { clearInterval(relogio); }
+    if (total && bloco.size !== total) throw new Error(`O vídeo veio incompleto (${bloco.size} de ${total} bytes). Aperte Postar de novo.`);
+    const video = new File([bloco], `${nomeDeArquivo(r.dados.titulo || v.titulo)}.mp4`, { type: "video/mp4" });
     const thumb = v.thumb && imagens[v.thumb];
     let capa = null;
     if (thumb) {
       const bloco = await (await fetch(thumb)).blob();
       capa = new File([bloco], `${nomeDeArquivo(v.titulo)}.${(bloco.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: bloco.type || "image/png" });
+    } else if (v.teste) {
+      // o vídeo de teste sobe com a capa que a fábrica desenhou (2026-11-27); sem ela, segue sem thumbnail
+      texto("Pegando a thumbnail…");
+      const rc = await fetch(`${servidor}/api/ext/postar/${encodeURIComponent(r.dados.nome)}/thumbnail`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} }).catch(() => null);
+      if (rc && rc.ok) capa = new File([await rc.blob()], `${nomeDeArquivo(v.titulo)}.jpg`, { type: "image/jpeg" });
     }
     // o teste A/B (2026-11-16): com as thumbnails B e C, o Studio monta o "Testar e comparar" sozinho
     const capasAB = [];
@@ -280,6 +324,7 @@ async function postar(v, botao, canal, { auto = false } = {}) {
     }
     texto("Abrindo o upload…");
     window.parent.postMessage({ tipo: "radar-postar", id: v.id, titulo: v.titulo, video, capa, capasAB, agendar: agendamentoValido(v), auto,
+      semCapa: !!v.semCapa,
       // o padrão do canal: anúncio a cada N minutos e a tela final escolhida
       anuncioCada: ((config[v.canal] || {}).postagem || {}).anuncioCada || 0, telaFinal: ((config[v.canal] || {}).postagem || {}).telaFinal || "" },
       "https://studio.youtube.com");
@@ -314,12 +359,16 @@ function linhaDaFabrica(v) {
   if ((!r || Date.now() - r.quando > 60 * 1000) && !(r && r.buscando)) {
     prontoNaFabrica[v.id] = { ...(r || {}), buscando: true, quando: (r && r.quando) || 0 };
     api(`/api/ext/postar?titulo=${encodeURIComponent(v.titulo || "")}`).then((x) => {
-      prontoNaFabrica[v.id] = { pronto: !!(x.dados && x.dados.pronto), achou: !!(x.dados && x.dados.nome), quando: Date.now() };
+      prontoNaFabrica[v.id] = { pronto: !!(x.dados && x.dados.pronto), achou: !!(x.dados && x.dados.nome),
+        parado: (x.dados && x.dados.parado) || "", quando: Date.now() };
       desenhar();
     }, () => { prontoNaFabrica[v.id] = { quando: Date.now() }; });
   }
   if (!r || r.pronto == null) return null;
   if (r.pronto) return h("div", { class: "fabrica ok" }, "✓ Vídeo pronto na fábrica: é só postar");
+  // 2026-11-25: o render do ai-2 parou sem disco e aqui dizia "na fila"; o vídeo parado com erro mostra o motivo
+  if (r.achou && r.parado) return h("div", { class: "fabrica parado", title: r.parado },
+    h("span", { class: "fabrica-texto" }, "Fábrica parada: precisa de você", h("span", { class: "fraco" }, ` · ${r.parado}`)));
   if (r.achou) return h("div", { class: "fabrica" }, "Fábrica: na fila, ainda não começou");
   return null;
 }
@@ -369,22 +418,87 @@ let pedidosFabrica = [], pedidosLidos = 0;
 function lerPedidosDaFabrica() {
   if (Date.now() - pedidosLidos < 60 * 1000) return;
   pedidosLidos = Date.now();
-  api("/api/ext/pedidos-recentes?horas=36").then((r) => {
+  api("/api/ext/pedidos-recentes?horas=60").then((r) => {
     if (r && r.dados && Array.isArray(r.dados.pedidos)) { pedidosFabrica = r.dados.pedidos; desenhar(); }
   }, () => {});
 }
 const meiaNoiteLocal = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
-function foraDoMeuDia(c) {
+function foraDoMeuDia(c, desde, ate = Infinity) {
   const no = new Set([...dia.videos, ...amanha].map((v) => tituloNormal(v.titulo)));
-  return pedidosFabrica.filter((p) => p.canal_id === c.id && Date.parse(p.criado) >= meiaNoiteLocal() && !no.has(tituloNormal(p.titulo)));
+  const vistos = new Set();
+  return pedidosFabrica.filter((p) => {
+    const t = tituloNormal(p.titulo), quando = Date.parse(p.criado);
+    if (p.canal_id !== c.id || p.estado === "cancelado" || quando < desde || quando >= ate || no.has(t) || vistos.has(t)) return false;
+    vistos.add(t);
+    return true;
+  });
 }
 function linhaForaDoMeuDia(c) {
-  const fora = foraDoMeuDia(c);
+  const fora = foraDoMeuDia(c, meiaNoiteLocal());
   if (!fora.length) return null;
   return h("div", { class: "fora" }, h("b", {}, "Pedido hoje na fábrica, fora do Meu dia:"),
     ...fora.map((p) => h("div", { class: "fora-item" }, h("span", { class: "fora-titulo", title: p.titulo }, p.titulo),
       h("button", { type: "button", title: "Volta para o Meu dia de hoje", onclick: () => diaVoltarDaFabrica({ canal: c.id, canalNome: c.titulo,
-        titulo: p.titulo, link: p.link, fila: p.id }) }, "Pôr de volta"))));
+        titulo: p.titulo, link: p.link, fila: p.id, projeto: p.projeto }) }, "Pôr de volta"))));
+}
+
+// ------------------------------------------------------------ o dia anterior (pedido do usuário em 2026-11-27)
+// "Deixe lá em cima a data anterior, mais fácil, deixe sempre a de um dia atrás": a primeira casinha do calendário é
+// o dia anterior (dia-dados.js guarda ele inteiro ao virar o dia, `diaOntem`). A tela dele é uma lista simples por
+// canal: cada vídeo com a thumbnail, se foi postado, e "Trazer para hoje". Entram também os pedidos daquele dia na
+// fábrica que não estão na lista (serve para o dia que virou antes de existir o `diaOntem`).
+let ontem = null, vendoOntem = false;
+const ontemData = () => (ontem && ontem.data) || diaDaqui(-1);
+function inicioDoDia(iso) { const [a, m, d] = iso.split("-").map(Number); return new Date(a, m - 1, d).getTime(); }
+function abrirOntem(abrir) { vendoOntem = abrir; if (abrir) diaVisto = ""; recarregar(); window.scrollTo({ top: 0 }); }
+
+function linhaDeOntem(v, jaHoje, trazer) {
+  const thumb = v.thumb && ontem && ontem.thumbs.find((t) => t.id === v.thumb);
+  const img = thumb && imagens[thumb.id] ? h("img", { class: "ontem-thumb", src: imagens[thumb.id], alt: "" })
+    : h("div", { class: "ontem-thumb vazia" }, "sem thumbnail");
+  const situacao = v.daFabrica ? "pedido na fábrica, não estava no Meu dia" : v.postado ? "marcado como postado" : "não postado";
+  return h("div", { class: `ontem-video${v.postado ? " postado" : ""}` }, img,
+    h("div", { class: "ontem-texto" }, h("b", { class: "ontem-titulo", title: v.titulo }, v.titulo || "vídeo sem título"),
+      h("span", { class: "fraco" }, situacao)),
+    jaHoje ? h("span", { class: "fraco" }, "Já está hoje")
+      : h("button", { type: "button", class: "vermelho", title: "Volta para o Meu dia de hoje, com a thumbnail, para postar de novo",
+        onclick: async () => { await trazer(); abrirOntem(false); } }, "Trazer para hoje"));
+}
+
+function telaDeOntem() {
+  const desde = inicioDoDia(ontemData()), ate = inicioDoDia(diaDaqui(0));
+  const videos = ((ontem && ontem.videos) || []).filter((v) => !v.teste);
+  const hojeIds = new Set(dia.videos.map((v) => v.id)), hojeTitulos = new Set(dia.videos.map((v) => tituloNormal(v.titulo)));
+  const lista = [...canais];
+  for (const v of videos) if (!lista.some((c) => c.id === (v.canal || ""))) lista.push({ id: v.canal || "", titulo: v.canalNome || "Sem canal" });
+  const blocos = lista.map((c) => {
+    const doCanal = videos.filter((v) => (v.canal || "") === c.id);
+    const titulos = new Set(doCanal.map((v) => tituloNormal(v.titulo)));
+    const vistos = new Set();
+    const daFabrica = pedidosFabrica.filter((p) => {
+      const t = tituloNormal(p.titulo), quando = Date.parse(p.criado);
+      if (p.canal_id !== c.id || p.estado === "cancelado" || quando < desde || quando >= ate || titulos.has(t) || vistos.has(t)) return false;
+      vistos.add(t);
+      return true;
+    });
+    if (!doCanal.length && !daFabrica.length) return null;
+    return h("article", { class: "canal ontem" }, h("div", { class: "canal-cab" }, h("b", {}, c.titulo)),
+      ...doCanal.map((v) => linhaDeOntem(v, hojeIds.has(v.id) || hojeTitulos.has(tituloNormal(v.titulo)), () => diaTrazerDeOntem(v.id))),
+      ...daFabrica.map((p) => linhaDeOntem({ titulo: p.titulo, daFabrica: true }, hojeTitulos.has(tituloNormal(p.titulo)),
+        () => diaVoltarDaFabrica({ canal: c.id, canalNome: c.titulo, titulo: p.titulo, link: p.link, fila: p.id, projeto: p.projeto }))));
+  }).filter(Boolean);
+  return blocos.length ? blocos : [h("div", { class: "vazio" }, `Nada guardado de ${dataCurta(ontemData())}.`)];
+}
+
+function desenharOntem() {
+  $("data").replaceChildren(h("span", {}, `Dia anterior: ${dataLonga(ontemData())}`), " ",
+    h("button", { type: "button", class: "voltar-hoje", onclick: () => abrirOntem(false) }, "← Voltar para hoje"));
+  $("resumo").replaceChildren();
+  $("legenda").replaceChildren();
+  $("calendario").replaceChildren(...calendario());
+  $("canais").replaceChildren(...telaDeOntem());
+  $("tirados").replaceChildren();
+  lerPedidosDaFabrica();
 }
 function secaoTirados() {
   const lista = [...(dia.tirados || [])].reverse();
@@ -491,7 +605,8 @@ function linhaDoAgendar(v) {
         agendarAberto.delete(v.id);
         await mudarVista((d) => { const x = d.videos.find((y) => y.id === v.id); if (x) { x.agendar = ""; x.auto = false; x.semPadrao = true; } });
       } }, "×") : null);
-  if (!aberto) return h("div", { class: "agendar" }, chip, v.agendar && !passou ? linhaDoAuto(v) : null);
+  // 2026-11-28: sem a caixa "postar sozinho" (a postagem automática saiu de tudo, pedido do usuário)
+  if (!aberto) return h("div", { class: "agendar" }, chip);
 
   const diaEscolhido = agendarAberto.get(v.id);
   const dias = Array.from({ length: DIAS_DO_AGENDAR }, (_, k) => diaDaqui(k));
@@ -532,10 +647,11 @@ function linhaDoAuto(v) {
     if (x) { x.auto = caixa.checked; delete x.autoFalhou; }
   });
   const situacao = !v.auto ? "" : v.autoFalhou ? `parou: ${v.autoFalhou}. Desmarque e marque para tentar de novo`
-    : !v.thumb ? "falta a thumbnail" : "espera a fábrica terminar";
+    : !v.thumb ? "falta a thumbnail" : "pronto o vídeo, o Radar abre o Studio para você; se não postar, ele agenda sozinho 15 min antes da hora";
   return h("div", { class: "ag-auto" },
     h("label", { class: "check", title: "Quando a fábrica terminar, o Radar abre o Studio deste canal, sobe o vídeo com a thumbnail, "
-      + "passa as etapas (anúncio a cada 1 minuto) e agenda para o horário escolhido" }, caixa, "Postar sozinho quando o vídeo ficar pronto"),
+      + "Quando a fábrica terminar, o Radar abre o Studio e preenche as etapas; você confere e aperte Agendar. "
+      + "Se até 15 minutos antes da hora o vídeo não estiver postado, ele faz tudo e agenda sozinho" }, caixa, "Se eu não postar até a hora, postar sozinho"),
     situacao ? h("span", { class: v.autoFalhou ? "aviso" : "fraco" }, situacao) : null);
 }
 
@@ -558,8 +674,6 @@ function linhaDoPadrao(c, cfg, meta) {
     };
     return h("label", { class: "pd-item" }, h("span", { class: "fraco" }, quantos > 1 ? `${i + 1}º vídeo` : "Hora"), sel);
   };
-  const auto = h("input", { type: "checkbox" }); auto.checked = !!p.auto;
-  auto.onchange = () => guardar({ auto: auto.checked });
   const anuncio = h("select", { title: "O intervalo dos anúncios no meio do vídeo" },
     ...[1, 2, 3, 5].map((n) => h("option", { value: String(n) }, `a cada ${n} min`)));
   anuncio.value = String(p.anuncioCada || 1);
@@ -571,7 +685,6 @@ function linhaDoPadrao(c, cfg, meta) {
   return h("div", { class: "padrao" },
     h("b", {}, "Padrão de postagem"),
     h("div", { class: "pd-linha" }, ...Array.from({ length: quantos }, (_, i) => seletorHora(i))),
-    h("label", { class: "check" }, auto, "Postar sozinho quando o vídeo ficar pronto"),
     h("div", { class: "pd-linha" }, h("label", { class: "pd-item" }, h("span", { class: "fraco" }, "Anúncio"), anuncio),
       h("label", { class: "pd-item" }, h("span", { class: "fraco" }, "Tela final"), tela)),
     h("span", { class: "fraco" }, "Vale para os vídeos deste canal sem agendamento, hoje e no calendário. Mudar um vídeo na mão não muda o padrão."));
@@ -834,21 +947,27 @@ function calendario() {
     const ehHoje = iso === hoje;
     const n = ehHoje ? dia.videos.length : pedidosDoDia(iso).length;
     const cor = !meta ? (n ? "ok" : "") : n >= meta ? "ok" : n ? "meio" : "falta";
-    const aberto = ehHoje ? !diaVisto : diaVisto === iso;
+    const aberto = !vendoOntem && (ehHoje ? !diaVisto : diaVisto === iso);
     const lista = ehHoje ? dia.videos : pedidosDoDia(iso);
     return h("button", { type: "button", class: `cal-dia ${cor}${aberto ? " aberto" : ""}`,
       title: lista.map((v) => `${v.canalNome || ""} · ${v.titulo}`).join("\n") || "Nada pedido",
-      onclick: () => { diaVisto = ehHoje ? "" : iso; recarregar(); window.scrollTo({ top: 0 }); } },
+      onclick: () => { vendoOntem = false; diaVisto = ehHoje ? "" : iso; recarregar(); window.scrollTo({ top: 0 }); } },
     h("span", { class: "cal-sem" }, ehHoje ? "Hoje" : nomeDoDia(iso)), h("b", {}, dataCurta(iso)),
     h("span", { class: "cal-conta" }, meta ? `${n}/${meta}` : String(n)));
   };
-  return [h("h2", {}, "Calendário"), h("div", { class: "cal-faixa" }, ...[hoje, ...dias, ...alem].map(celula))];
+  const anterior = ontemData(), doOntem = ((ontem && ontem.videos) || []).filter((v) => !v.teste);
+  const celulaOntem = h("button", { type: "button", class: `cal-dia anterior${vendoOntem ? " aberto" : ""}`,
+    title: "O dia anterior: traga de volta para hoje um vídeo que deu errado", onclick: () => abrirOntem(true) },
+  h("span", { class: "cal-sem" }, anterior === diaDaqui(-1) ? "Ontem" : nomeDoDia(anterior)), h("b", {}, dataCurta(anterior)),
+  h("span", { class: "cal-conta" }, String(doOntem.length)));
+  return [h("h2", {}, "Calendário"), h("div", { class: "cal-faixa" }, celulaOntem, ...[hoje, ...dias, ...alem].map(celula))];
 }
 
 // todos os dias com os mesmos cartões (pedido do usuário em 2026-11-24): o dia do calendário escolhido (`vista`) é
 // desenhado igual a hoje, com thumbnail, teste A/B, Postar e agendamento
 function desenhar() {
   if (diaVisto && vista.data !== diaVisto) return void recarregar();  // trocou de dia e o dia novo ainda não foi lido
+  if (vendoOntem) return void desenharOntem();
   const ehHoje = vista.data === hojeLocal();
   if (ehHoje) $("data").textContent = new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
   else $("data").replaceChildren(h("span", {}, dataLonga(vista.data)), " ",
@@ -932,11 +1051,18 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && di
 if (new URLSearchParams(location.search).has("embutido")) document.body.classList.add("embutido");
 Promise.all([lerContasYoutube(), lerProgresso()]).then(() => recarregar()).then(() => {
   // veio do Postar apertado fora do Studio: começa sozinho
-  let v = postarAoAbrir && dia.videos.find((x) => x.id === postarAoAbrir);
-  // o Postar de um dia do calendário: abre aquele dia, que é onde estão a thumbnail e o agendamento dele
-  const doCalendario = !v && postarAoAbrir && amanha.find((x) => x.id === postarAoAbrir);
-  if (doCalendario) { diaVisto = doCalendario.para; return recarregar().then(() => vista.videos.find((x) => x.id === postarAoAbrir)); }
-  return v;
+  // procura no que está guardado, não no que a tela mostra: o vídeo do Canal de teste fica fora da tela
+  return lerDia().then(async (todo) => {
+    const v = postarAoAbrir && todo.videos.find((x) => x.id === postarAoAbrir);
+    if (v || !postarAoAbrir) return v;
+    // o Postar de um dia do calendário: abre aquele dia, que é onde estão a thumbnail e o agendamento dele
+    const { [DIA_AMANHA]: fila = [] } = await chrome.storage.local.get(DIA_AMANHA);
+    const doCalendario = fila.find((x) => x.id === postarAoAbrir);
+    if (!doCalendario) return null;
+    diaVisto = doCalendario.para;
+    await recarregar();
+    return (await lerDiaDe(diaVisto)).videos.find((x) => x.id === postarAoAbrir);
+  });
 }).then((v) => {
   postarAoAbrir = "";
   if (v && NO_STUDIO) postar(v, null, null, { auto: AUTO_AO_ABRIR });

@@ -16,6 +16,10 @@ const DIA_AMANHA = "diaAmanha", DIA_DESTINO = "diaDestino";
 // não mora num vídeo da fila (as thumbnails feitas do canal e o "não vou postar") fica em `diaFuturo`
 // { [AAAA-MM-DD]: { thumbs: [], semPostar: [] } } e entra no `dia` quando ele vira hoje
 const DIA_FUTURO = "diaFuturo";
+// o dia anterior (pedido do usuário em 2026-11-27: "deixe sempre a de um dia atrás"): virou o dia, o dia velho fica
+// inteiro em `diaOntem` { data, videos, thumbs }, com as imagens, até o próximo virar. O vídeo de ontem que deu
+// errado no Studio (marcado postado no clique de Publicar, mas o upload morreu) volta para hoje com a thumbnail
+const DIA_ONTEM = "diaOntem";
 const DESTINO_VALE = 20 * 60 * 60 * 1000;
 
 function hojeLocal() {
@@ -83,7 +87,8 @@ async function diaPlanejar({ canal, canalNome, titulo, data }) {
  *  fica direto para o outro dia"), com a thumbnail e o teste A/B deles; `veioDe` diz de que dia vieram. O resto do
  *  dia velho (postados, thumbnails soltas, tirados) e as imagens dele são apagados. */
 async function lerDia() {
-  const { dia, [DIA_AMANHA]: fila = [], [DIA_FUTURO]: futuro = {} } = await chrome.storage.local.get([DIA_CHAVE, DIA_AMANHA, DIA_FUTURO]);
+  const { dia, [DIA_AMANHA]: fila = [], [DIA_FUTURO]: futuro = {}, [DIA_ONTEM]: ontemVelho } =
+    await chrome.storage.local.get([DIA_CHAVE, DIA_AMANHA, DIA_FUTURO, DIA_ONTEM]);
   const hoje = hojeLocal();
   if (dia && dia.data === hoje) return dia;
   // o que foi guardado para hoje (ou para um dia que passou sem o Meu dia aberto) no dia do calendário
@@ -93,15 +98,45 @@ async function lerDia() {
   const ficam = ((dia && dia.videos) || []).filter((v) => !v.postado).map((v) => ({ ...v, veioDe: v.veioDe || dia.data }));
   const imagensQueFicam = new Set(ficam.flatMap((v) => [v.thumb, ...(v.ab || [])]).filter(Boolean));
   const thumbsQueFicam = ((dia && dia.thumbs) || []).filter((t) => imagensQueFicam.has(t.id));
-  for (const v of fila) for (const t of v.thumbsGuardadas || []) imagensQueFicam.add(t.id);
-  const apagar = ((dia && dia.thumbs) || []).filter((t) => !imagensQueFicam.has(t.id));
-  if (apagar.length) await chrome.storage.local.remove(apagar.map((t) => DIA_THUMB + t.id));
   const entram = fila.filter((v) => (v.para || "") <= hoje);
   const novo = { data: hoje, videos: [...ficam, ...entram.map(({ para, thumbsGuardadas, ...v }) => v)],
     thumbs: [...thumbsQueFicam, ...entram.flatMap((v) => v.thumbsGuardadas || []), ...doFuturo.flatMap((f) => f.thumbs || [])],
     semPostar: [...new Set(doFuturo.flatMap((f) => f.semPostar || []))] };
-  await chrome.storage.local.set({ [DIA_CHAVE]: novo, [DIA_AMANHA]: fila.filter((v) => !entram.includes(v)), [DIA_FUTURO]: futuro });
+  // o dia velho vira o dia anterior, com as imagens; saem as imagens do anterior de antes que ninguém mais usa
+  const anterior = dia && dia.data ? { data: dia.data, videos: dia.videos || [], thumbs: dia.thumbs || [] } : null;
+  if (anterior) {
+    const usadas = new Set([...novo.thumbs, ...anterior.thumbs, ...fila.flatMap((v) => v.thumbsGuardadas || []),
+      ...Object.values(futuro).flatMap((f) => f.thumbs || [])].map((t) => t.id));
+    const apagar = ((ontemVelho && ontemVelho.thumbs) || []).filter((t) => !usadas.has(t.id));
+    if (apagar.length) await chrome.storage.local.remove(apagar.map((t) => DIA_THUMB + t.id));
+  }
+  await chrome.storage.local.set({ [DIA_CHAVE]: novo, [DIA_AMANHA]: fila.filter((v) => !entram.includes(v)), [DIA_FUTURO]: futuro,
+    ...(anterior ? { [DIA_ONTEM]: anterior } : {}) });
   return novo;
+}
+
+/** O dia anterior guardado (ou null): { data, videos, thumbs }. */
+async function lerOntem() {
+  await lerDia();   // vira o dia, se for o caso
+  const { [DIA_ONTEM]: ontem } = await chrome.storage.local.get(DIA_ONTEM);
+  return ontem && ontem.data ? ontem : null;
+}
+
+/** Traz um vídeo do dia anterior para hoje, com a thumbnail e o teste A/B, como não postado. */
+async function diaTrazerDeOntem(id) {
+  const ontem = await lerOntem();
+  const v = ontem && ontem.videos.find((x) => x.id === id);
+  if (!v) return null;
+  return mudarDia((d) => {
+    if (d.videos.some((x) => x.id === id)) return null;
+    const ids = new Set([v.thumb, ...(v.ab || [])].filter(Boolean));
+    for (const t of ontem.thumbs) if (ids.has(t.id) && !d.thumbs.some((x) => x.id === t.id)) d.thumbs.push(t);
+    const { agendar, ajudado, autoFalhou, postadoHora, ...resto } = v;
+    const novo = { ...resto, postado: false, veioDe: ontem.data, hora: Date.now(),
+      ...(agendar && new Date(agendar).getTime() > Date.now() ? { agendar } : {}) };
+    d.videos.push(novo);
+    return novo;
+  });
 }
 
 /** Um dia qualquer no mesmo formato do `dia` de hoje ({ data, videos, thumbs, semPostar }). Hoje (ou antes) é o
@@ -164,6 +199,7 @@ async function diaAplicarPadroes() {
       const quando = `${d.data}T${String(hr).padStart(2, "0")}:00`;
       if (new Date(quando).getTime() <= Date.now() + 10 * 60 * 1000) continue;
       v.agendar = quando;
+      v.ajudar = true;   // pronto o vídeo, o background abre o Studio e preenche (quem agenda é a pessoa)
       if (p.auto) v.auto = true;
       mudou++;
     }
@@ -238,10 +274,11 @@ function diaVoltarVideo(id) {
 }
 /** Um pedido da fábrica que não está no Meu dia volta para hoje (o "Pôr de volta" do canal). Não passa pelo destino
  *  "para amanhã": é um vídeo que já era de hoje. */
-function diaVoltarDaFabrica({ canal, canalNome, titulo, link = "", fila = null }) {
+function diaVoltarDaFabrica({ canal, canalNome, titulo, link = "", fila = null, projeto = "" }) {
   return mudarDia((d) => {
+    // `projeto`: a pasta da fábrica, para o Postar achar o vídeo certo mesmo com título repetido
     const novo = { id: novoIdDia(), hora: Date.now(), postado: false, thumb: null, canal, canalNome, titulo,
-      ...(link ? { referencia: link } : {}), ...(fila ? { fila } : {}) };
+      ...(link ? { referencia: link } : {}), ...(fila ? { fila } : {}), ...(projeto ? { projeto } : {}) };
     d.videos.push(novo);
     return novo;
   });
@@ -304,7 +341,7 @@ async function diaGuardarThumb(dados, { origem = "", nome = "", video = null, ca
   const id = novoIdDia();
   await chrome.storage.local.set({ [DIA_THUMB + id]: dados });
   // `data`: o dia do calendário que está na tela (sem ela, hoje)
-  return mudarDiaDe(data, (d) => {
+  const v = await mudarDiaDe(data, (d) => {
     d.thumbs.push({ id, origem, nome, hora: Date.now(), ...(canal ? { canal, canalNome } : {}) });
     // `ab`: o vídeo do teste A/B (2026-11-16): a imagem vira a thumbnail B ou C dele (v.ab, até 2), a A é v.thumb
     if (ab) {
@@ -317,6 +354,123 @@ async function diaGuardarThumb(dados, { origem = "", nome = "", video = null, ca
     if (v) v.thumb = id;
     return v || null;
   });
+  // a cópia na pasta Downloads/Radar thumbnails (2026-11-27): o Meu dia apaga as imagens quando o dia vira
+  await diaThumbNaPasta(id, dados, { dia: data || hojeLocal(), canal: canalNome || (v && v.canalNome) || "",
+    titulo: (v && v.titulo) || nome || origem }).catch(() => {});
+  return v;
+}
+
+// ------------------------------------------------------------ a pasta das thumbnails (pedido do usuário em 2026-11-27)
+// "minhas thumbnails que salvo desaparecem também, crie uma pasta que fica em Downloads onde vão ficar todas": o
+// Meu dia guarda as imagens no Chrome só até o dia virar duas vezes. Cada thumbnail salva vai também para
+// Downloads/Radar thumbnails, com o dia, o canal e o título no nome, e lá fica (a extensão nunca apaga de lá).
+// `diaThumbsNaPasta` guarda os ids já copiados, para não copiar duas vezes.
+const DIA_PASTA = "Radar thumbnails", DIA_NA_PASTA = "diaThumbsNaPasta";
+const nomeNaPasta = (t) => String(t || "").replace(/[\\/:*?"<>|~\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 90);
+
+async function diaThumbNaPasta(id, dados, { dia = "", canal = "", titulo = "" } = {}) {
+  if (!/^data:image\//.test(dados || "") || !chrome.downloads) return false;
+  const { [DIA_NA_PASTA]: feitos = [] } = await chrome.storage.local.get(DIA_NA_PASTA);
+  if (feitos.includes(id)) return false;
+  const tipo = ((dados.match(/^data:image\/(\w+)/) || [])[1] || "png").replace("jpeg", "jpg");
+  const nome = [dia, nomeNaPasta(canal), nomeNaPasta(titulo) || "thumbnail"].filter(Boolean).join(" - ");
+  await chrome.downloads.download({ url: dados, filename: `${DIA_PASTA}/${nome}.${tipo}`, conflictAction: "uniquify", saveAs: false });
+  const { [DIA_NA_PASTA]: agora = [] } = await chrome.storage.local.get(DIA_NA_PASTA);
+  await chrome.storage.local.set({ [DIA_NA_PASTA]: [...agora, id].slice(-5000) });
+  return true;
+}
+
+/** As thumbnails que já estavam no Meu dia antes da pasta: vão todas para lá, uma vez (background, ao atualizar). */
+async function diaThumbsParaPasta() {
+  const tudo = await chrome.storage.local.get(null);
+  const { [DIA_NA_PASTA]: feitos = [] } = tudo;
+  const sobre = new Map();   // id -> { dia, canal, titulo }
+  const anotar = (dia, d) => {
+    if (!d) return;
+    const videos = d.videos || [];
+    const thumbs = [...(d.thumbs || []), ...videos.flatMap((v) => v.thumbsGuardadas || [])];
+    for (const t of thumbs) {
+      const v = videos.find((x) => x.thumb === t.id || (x.ab || []).includes(t.id));
+      sobre.set(t.id, { dia: dia || d.data || "", canal: t.canalNome || (v && v.canalNome) || "", titulo: (v && v.titulo) || t.nome || "" });
+    }
+  };
+  anotar("", tudo[DIA_CHAVE]); anotar("", tudo[DIA_ONTEM]);
+  for (const v of tudo[DIA_AMANHA] || []) anotar(v.para, { videos: [v] });
+  for (const [dia, f] of Object.entries(tudo[DIA_FUTURO] || {})) anotar(dia, f);
+  let n = 0;
+  for (const chave of Object.keys(tudo)) {
+    if (!chave.startsWith(DIA_THUMB)) continue;
+    const id = chave.slice(DIA_THUMB.length);
+    if (feitos.includes(id)) continue;
+    if (await diaThumbNaPasta(id, tudo[chave], sobre.get(id) || { titulo: `thumbnail ${id}` }).catch(() => false)) n++;
+  }
+  return n;
+}
+
+/** O vídeo do Meu dia pelo id, esteja hoje ou num dia do calendário. */
+async function diaAcharVideo(id) {
+  const hoje = await lerDia();
+  const { [DIA_AMANHA]: fila = [] } = await chrome.storage.local.get(DIA_AMANHA);
+  return hoje.videos.find((v) => v.id === id) || fila.find((v) => v.id === id) || null;
+}
+
+/** Os vídeos do Canal de teste do Radar (pedido do usuário em 2026-11-25: "quero que ele faça isso manualmente
+ *  sozinho"): cada um vira um vídeo do Meu dia com o postar sozinho ligado, sem thumbnail (o YouTube usa os quadros
+ *  dele) e com o projeto da fábrica já sabido. O Radar remarcou a hora (o Studio não postou a tempo)? O vídeo
+ *  muda de hora e de dia e pode tentar de novo. Devolve quantos mudaram. */
+async function diaTesteSincronizar(lista) {
+  const hoje = hojeLocal();
+  let mudou = 0;
+  for (const t of lista || []) {
+    // 2026-11-25: quem posta é a pessoa, pela aba Canais de teste. O vídeo fica guardado sem agendamento no Studio
+    // (`agendar` vazio): o dia e a hora do teste ficam em `testeQuando`. Com o "Postar sozinho" do canal ligado
+    // (`auto` e `naHora`), o background publica na hora marcada; desligado, o Postar é da pessoa, na aba. O do dia que
+    // já passou fica em hoje, para o Postar achar
+    const auto = t.auto !== false;
+    const semAgendar = !auto || !!t.naHora;
+    const agendar = semAgendar ? "" : t.agendar;
+    let data = String(t.agendar || "").slice(0, 10);
+    if (!ehData(data) || (data < hoje && !semAgendar)) continue;
+    if (data < hoje) data = hoje;
+    const { [DIA_AMANHA]: fila = [] } = await chrome.storage.local.get(DIA_AMANHA);
+    const dia = await lerDia();
+    const existe = dia.videos.find((v) => v.testeId === t.id) || fila.find((v) => v.testeId === t.id);
+    if (existe) {
+      const igual = (existe.testeQuando || existe.agendar) === t.agendar;
+      // o Radar não achou no canal o que a extensão deu por postado (`sumiu`, 2026-11-27): volta a faltar postar
+      const sumiu = existe.postado && t.sumiu && existe.sumiu !== t.sumiu;
+      if (sumiu) await diaMudarVideo(existe.id, (v) => { v.postado = false; v.sumiu = t.sumiu; delete v.autoFalhou; delete v.ajudado; });
+      if ((existe.postado && !sumiu) || (!sumiu && igual && existe.agendar === agendar && !!existe.auto === auto && !!existe.naHora === !!t.naHora)) continue;
+      await diaMudarVideo(existe.id, (v) => {
+        v.agendar = agendar; v.testeQuando = t.agendar; v.auto = auto; v.naHora = !!t.naHora;
+        // a falha só se apaga com hora nova: senão o sozinho tentaria de novo a cada volta
+        if (!igual || !auto) { delete v.autoFalhou; delete v.ajudado; }
+      });
+      const agora = await diaAcharVideo(existe.id);
+      if (agora && (agora.para || hoje) !== data) await diaMoverParaData(existe.id, data);
+      mudou++;
+      continue;
+    }
+    const novo = { id: novoIdDia(), hora: Date.now(), postado: false, thumb: null, titulo: t.titulo, canal: t.canal,
+      canalNome: t.canalNome, agendar, testeQuando: t.agendar, auto, naHora: !!t.naHora, teste: true, semCapa: true,
+      semPadrao: true, testeId: t.id, projeto: t.projeto };
+    if (data > hoje) {
+      fila.push({ ...novo, para: data });
+      await chrome.storage.local.set({ [DIA_AMANHA]: fila });
+    } else {
+      await mudarDia((d) => { d.videos.push(novo); });
+    }
+    mudou++;
+  }
+  // o que o Radar tirou do teste (o vídeo repetido trocado por outro, 2026-11-25) sai do Meu dia, se ainda não foi
+  // postado: um vídeo de teste nunca vai duas vezes ao ar
+  const vivos = new Set((lista || []).map((t) => t.id));
+  const sobra = (v) => !v.testeId || v.postado || vivos.has(v.testeId);
+  const { [DIA_AMANHA]: fila = [] } = await chrome.storage.local.get(DIA_AMANHA);
+  if (!fila.every(sobra)) { await chrome.storage.local.set({ [DIA_AMANHA]: fila.filter(sobra) }); mudou++; }
+  const dia = await lerDia();
+  if (!dia.videos.every(sobra)) { await mudarDia((d) => { d.videos = d.videos.filter(sobra); }); mudou++; }
+  return mudou;
 }
 
 /** Publicou no Studio (publicar.js): o vídeo do Meu dia fica como postado. Acha pelo id (o botão Postar) ou, para

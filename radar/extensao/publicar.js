@@ -48,6 +48,44 @@
   }, true);
   document.addEventListener("drop", (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) novoArquivo(f.name); }, true);
 
+  // ------------------------------------------------------------ o vídeo ainda subindo (2026-11-27)
+  // Visto no troca-log: o 한국의 미래 foi publicado às 02:31:39 com o arquivo ainda subindo, e 34 s depois a extensão
+  // trocou a conta do Chrome para o 日本の革新. A troca vale para todas as abas e o upload morreu ("Upload
+  // interrupted"). Agora esta aba avisa o background enquanto o vídeo sobe, e a troca de conta espera
+  // (background.js, esperarUploads). Vale pelo texto de progresso do Studio e, como reserva, por um tempo estimado
+  // pelo tamanho do arquivo (até o Studio dizer que acabou).
+  let subida = null;
+  document.addEventListener("change", (e) => {
+    const f = e.target && e.target.files && e.target.files[0];
+    if (f && (/^video\//.test(f.type) || EXTENSOES.test(f.name))) subida = { comeco: Date.now(), tamanho: f.size || 0, nome: f.name };
+  }, true);
+  const SUBINDO = /^(Uploading|Enviando|Carregando|A carregar|Subiendo|Cargando)\b.*\d{1,3}\s?%|\d{1,3}\s?%\s*(uploaded|enviados?|carregados?)|^(Uploading|Enviando|Carregando|A carregar)\s+\d+\s+(videos?|v[íi]deos?)/i;
+  const SUBIU = /^(Uploads? complete|Upload conclu[íi]do|Envio conclu[íi]do|Carregamento conclu[íi]do|Upload interrupted|Upload interrompido|Envio interrompido|Carregamento interrompido)/i;
+  const ONDE_SOBE = "ytcp-uploads-dialog, ytcp-multi-progress-monitor, ytcp-video-upload-progress, ytcp-video-row";
+  let avisouSubindo = false;
+  setInterval(() => {
+    let viu = false, acabou = false;
+    try {
+      for (const onde of document.querySelectorAll(ONDE_SOBE)) {
+        if (!viu && folhas(SUBINDO, onde).length) viu = true;
+        if (!acabou && folhas(SUBIU, onde).length) acabou = true;
+      }
+    } catch { /* a tela mudou no meio */ }
+    if (acabou && !viu) subida = null;
+    // reserva: 0,5 MB/s, entre 5 e 90 minutos a partir do arquivo entrar (2026-11-28: era 1,5 MB/s e vencia antes do
+    // envio acabar; a conta certa agora vem da rede, no background, e isto fica só de reserva)
+    const estimado = subida ? Math.min(90 * 60e3, Math.max(5 * 60e3, subida.tamanho / 0.5e6 * 1000)) : 0;
+    const andando = viu || (!!subida && Date.now() < subida.comeco + estimado);
+    if (andando) {
+      avisouSubindo = true;
+      pedir({ tipo: "subindo", ate: Date.now() + 15000, titulo: (subida && subida.nome) || estado.arquivo || "" });
+    } else if (avisouSubindo) {
+      avisouSubindo = false;
+      subida = null;
+      pedir({ tipo: "subindo", ate: 0 });
+    }
+  }, 3000);
+
   // reserva: o nome que o Studio mostra ("Nome do arquivo" na tela de upload e na de edição)
   function arquivoDaTela() {
     const onde = document.querySelector("ytcp-uploads-dialog") || document.querySelector("ytcp-app") || document.body;
@@ -185,7 +223,9 @@
       if (digitar(campoTitulo(), (k.titulo || "").slice(0, 100))) feitos.push("título"); else faltou.push("título");
       await esperar(300);
 
-      if (digitar(campoDescricao(), (k.descricao || "").slice(0, 5000))) feitos.push("descrição"); else faltou.push("descrição");
+      // o vídeo do Canal de teste vai só com o título (k.so_titulo, 2026-11-25)
+      if (k.so_titulo) { /* sem descrição */ }
+      else if (digitar(campoDescricao(), (k.descricao || "").slice(0, 5000))) feitos.push("descrição"); else faltou.push("descrição");
       await esperar(300);
     }
 
@@ -194,9 +234,10 @@
         .map((e) => e.closest("tp-yt-paper-radio-button")).filter(Boolean)[0];
     if (naoCriancas) { marcar(naoCriancas); feitos.push("não é para crianças"); } else faltou.push("público (crianças)");
 
-    const tg = await abrirAsTags();
+    const tg = k && k.so_titulo ? null : await abrirAsTags();
     const tags = k ? tagsQueCabem(k.tags || []) : [];
-    if (!tags.length) faltou.push(k ? "tags (a fábrica não mandou nenhuma para este vídeo)" : "tags");
+    if (k && k.so_titulo) { /* sem tags */ }
+    else if (!tags.length) faltou.push(k ? "tags (a fábrica não mandou nenhuma para este vídeo)" : "tags");
     else if (!tg) faltou.push("tags (não abriu o Mostrar mais a tempo — abra e aperte de novo)");
     else if (digitar(tg, tags.join(", "))) { tg.blur(); feitos.push(`${tags.length} tags`); }
     else faltou.push("tags");
@@ -232,9 +273,12 @@
   const simDaSecao = (p) => opcoesDaSecao(p).find((r) => /^(Sim|Yes)$/i.test(limpo(r)));
   const estaMarcado = (r) => (r.checked != null ? !!r.checked : r.getAttribute("aria-checked") === "true" || r.hasAttribute("checked"));
 
+  // o vídeo de verdade do banco do Canal de teste (kit.real, 2026-11-25) não é feito com IA: a resposta é Não
+  const naoDaSecao = (p) => opcoesDaSecao(p).find((r) => /^(Não|No)$/i.test(limpo(r)));
   function marcarIA() {
-    const secao = secaoDe(IA_PERGUNTA, simDaSecao);
-    return secao ? marcar(simDaSecao(secao), true) : false;
+    const real = !!(estado.kit && estado.kit.real);
+    const secao = secaoDe(IA_PERGUNTA, real ? naoDaSecao : simDaSecao);
+    return secao ? marcar((real ? naoDaSecao : simDaSecao)(secao), true) : false;
   }
 
   // Sem apertar nada (pedido do usuário em 2026-11-15: "aqui sempre a extensão tem que colocar que tem uso de IA"):
@@ -1069,7 +1113,9 @@
       passo = "pôr a data";
       const gatilho = caixaAg.querySelector("#datepicker-trigger") || caixaAg.querySelector("ytcp-dropdown-trigger");
       if (!gatilho) throw new Error("não achei o campo da data");
-      const diaOk = () => new RegExp(`(^|\D)0?${alvo.getDate()}(\D|$)`).test(limpo(gatilho));
+      // 2026-11-25: dentro do `…` o "\D" virava "D" e a data nunca conferia: o postar sozinho parava sempre na
+      // Visibilidade. O "\\D" chega inteiro na regex
+      const diaOk = () => new RegExp(`(^|\\D)0?${alvo.getDate()}(\\D|$)`).test(limpo(gatilho));
       gatilho.click();
       const campoData = await esperarPor(() => [...document.querySelectorAll("ytcp-date-picker tp-yt-paper-input input, ytcp-date-picker input")].find(visivel), 4000);
       if (!campoData) throw new Error("o calendário da data não abriu");
@@ -1132,13 +1178,14 @@
   const auto = { ativo: false, id: "", etapa: "", desde: 0, vezes: 0, ultima: 0, ocupado: false, capaPronta: false, avisos: [] };
   const PARADO_DEMAIS = 2 * 60 * 1000;
 
-  function autoComecar(id) {
-    Object.assign(auto, { ativo: true, id, etapa: "", desde: Date.now(), vezes: 0, ultima: 0, ocupado: false, capaPronta: false, avisos: [] });
+  // `ajudar` (2026-11-25): faz as mesmas etapas e põe a data e a hora, mas não aperta Agendar: isso é da pessoa
+  function autoComecar(id, ajudar = false) {
+    Object.assign(auto, { ativo: true, id, ajudar, etapa: "", desde: Date.now(), vezes: 0, ultima: 0, ocupado: false, capaPronta: false, avisos: [] });
   }
   function autoParar(ok, motivo = "") {
     auto.ativo = false;
     pedir({ tipo: "auto-fim", id: auto.id, ok, motivo });
-    if (!ok) recado(`Meu dia (postar sozinho): parei em ${motivo}. Nada foi agendado: termine você aqui.`, true);
+    if (!ok) recado(`Meu dia (${auto.ajudar ? "ajudar a postar" : "postar sozinho"}): parei em ${motivo}. Nada foi agendado: termine você aqui.`, true);
   }
   const desativado = (b) => !b || b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true";
 
@@ -1172,9 +1219,34 @@
       else if (etapa === "elementos") { if (auto.vezes === 1) await telaFinalEscolhida().tarefa(); else proximaEtapa(); }
       else if (etapa === "verificacoes") proximaEtapa();
       else if (etapa === "visibilidade") {
+        // 2026-11-28: a postagem automática saiu de tudo (pedido do usuário). Venha de onde vier o pedido, aqui só se
+        // preenche: quem aperta Publicar ou Agendar é sempre a pessoa
+        auto.ajudar = true;
         const ag = agendarPendente();
+        if (!ag && !auto.ajudar) {
+          // o Canal de teste com o "Postar sozinho" (2026-11-25): não agenda, publica na hora, como Público
+          const publico = naTela("tp-yt-paper-radio-button[name=PUBLIC]")
+            || [...document.querySelectorAll("tp-yt-paper-radio-button")].find((r) => visivel(r) && /^(P[úu]blico|Public)\b/i.test(limpo(r)));
+          if (!publico) return autoParar(false, "a Visibilidade: não achei a opção Público");
+          publico.click();
+          await esperar(800);
+          const pronto = naTela("ytcp-uploads-dialog #done-button");
+          if (desativado(pronto)) return autoParar(false, "a Visibilidade: o botão Publicar não liberou");
+          auto.ativo = false;
+          (pronto.querySelector("button") || pronto).click();   // o clique de sempre: o Meu dia marca postado
+          recado("Meu dia (postar sozinho): publicado agora.");
+          pedir({ tipo: "auto-fim", id: auto.id, ok: true, motivo: auto.avisos.join(" · ") });
+          fecharJanelasDepois();
+          return;
+        }
         if (!ag) return autoParar(false, "a Visibilidade, sem horário de agendamento");
         if (!(await agendarNoStudio(ag))) return autoParar(false, "a Visibilidade: a data ou a hora não conferiram");
+        if (auto.ajudar) {
+          auto.ativo = false;
+          recado(`Meu dia: tudo preenchido, agendamento em ${quandoCurto(ag)}. Confira e aperte Agendar.`);
+          pedir({ tipo: "auto-fim", id: auto.id, ok: true, motivo: auto.avisos.join(" · ") });
+          return;
+        }
         await esperar(800);
         const final = naTela("ytcp-uploads-dialog #done-button");
         if (desativado(final)) return autoParar(false, "a Visibilidade: o botão Schedule não liberou");
@@ -1193,7 +1265,7 @@
     }
   }
 
-  async function postarDoDia({ id, titulo, video, capa, capasAB = [], agendar = "", auto: sozinho = false, anuncioCada = 0, telaFinal = "" }) {
+  async function postarDoDia({ id, titulo, video, capa, capasAB = [], agendar = "", auto: sozinho = false, anuncioCada = 0, telaFinal = "", semCapa = false }) {
     // o padrão de postagem do canal (Meu dia): o intervalo dos anúncios e a tela final
     estado.padraoDoDia = !!(anuncioCada || telaFinal);
     if (anuncioCada) { estado.cadaMin = anuncioCada; estado.modoAnuncio = "cada"; }
@@ -1201,7 +1273,7 @@
     auto.cadaMin = anuncioCada || 1;
     sessionStorage.setItem(POSTANDO, JSON.stringify({ id, titulo, agendar, desde: Date.now() }));
     estado.agendou = "";
-    if (sozinho) autoComecar(id);
+    if (sozinho) autoComecar(id, sozinho === "ajudar");
     ultimoTitulo = ""; avisouPostado = "";
     recado("Meu dia: abrindo o upload com o vídeo da fábrica…");
     await abrirUpload();
@@ -1211,6 +1283,12 @@
       return recado("Meu dia: não achei o botão de enviar vídeo do Studio. Abra Criar > Carregar vídeos e aperte Postar de novo.", true);
     }
     colocarArquivo(campo, video);
+    // o vídeo do Canal de teste sobe sem thumbnail de propósito: o YouTube usa os quadros automáticos (2026-11-25)
+    if (!capa && semCapa) {
+      auto.capaPronta = true;
+      return recado(auto.ativo ? "Meu dia (postar sozinho): vídeo de teste no Studio, sem thumbnail, seguindo as etapas…"
+        : "Meu dia: vídeo de teste no Studio, sem thumbnail. Confira e siga as etapas.");
+    }
     if (!capa) {
       if (auto.ativo) return autoParar(false, "a capa: o vídeo não tem thumbnail no Meu dia");
       return recado("Meu dia: o vídeo está subindo. Este vídeo ainda não tem thumbnail no Meu dia: escolha a capa aqui.");
@@ -1231,7 +1309,7 @@
     const extras = (capasAB || []).filter((f) => f && typeof f.size === "number");
     if (extras.length) { await esperar(2500); await montarTesteAB([capa, ...extras]); auto.capaPronta = true; return; }
     auto.capaPronta = true;
-    recado(auto.ativo ? "Meu dia (postar sozinho): vídeo e thumbnail no Studio, seguindo as etapas…"
+    recado(auto.ativo ? `Meu dia (${auto.ajudar ? "ajudar a postar" : "postar sozinho"}): vídeo e thumbnail no Studio, seguindo as etapas…`
       : "Meu dia: vídeo e thumbnail no Studio. Confira e siga as etapas — publicou, ele fica verde no Meu dia.");
   }
 
@@ -1287,7 +1365,10 @@
   }, true);
 
   // o Postar do canal sem vídeo pedido, apertado fora do Studio: o Meu dia abriu esta aba e guardou o pedido
-  chrome.storage.local.get("diaAbrirUpload").then(({ diaAbrirUpload: quando }) => {
+  // (2026-11-27: quando a troca de conta veio antes, o pedido vem guardado pela aba, pedido-da-aba no background)
+  chrome.runtime.sendMessage({ tipo: "pedido-da-aba" }).then(async (p) => {
+    if (p && p.abrirUpload) { await chrome.runtime.sendMessage({ tipo: "pedido-da-aba", pegar: true }); return abrirUpload(); }
+    const { diaAbrirUpload: quando } = await chrome.storage.local.get("diaAbrirUpload");
     if (!quando || Date.now() - quando > 5 * 60 * 1000) return;   // a troca de conta antes pode levar um tempo
     chrome.storage.local.remove("diaAbrirUpload");
     abrirUpload();
